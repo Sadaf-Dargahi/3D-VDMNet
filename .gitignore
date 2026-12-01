@@ -1,0 +1,171 @@
+# 3D-VDMNet — Git ignore rules
+
+# --- Local development artifacts ---
+.release_audit/
+pending_checkpoint/
+
+# --- MRI / imaging data ---
+*.nii
+*.nii.gz
+*.mgz
+*.mgh
+*.mnc
+*.dcm
+*.IMA
+*.img
+*.hdr
+*.par
+*.rec
+*.bval
+*.bvec
+*.bvals
+*.bvecs
+*.mat
+*.gii
+*.trk
+*.tck
+dicom/
+DICOM/
+
+# --- derived data / tensors ---
+*.h5
+*.hdf5
+*.h5.lock
+*.npy
+*.npz
+*.pkl
+*.pickle
+*.zarr/
+
+# --- model weights / checkpoints ---
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.safetensors
+checkpoints/
+!model_weights/best_model.pth
+
+# --- training logs / outputs ---
+runs/
+tb/
+events.out.tfevents.*
+*.log
+train_results/
+indomain_inference/
+inference_*/
+validation_prediction_nifti/
+*_VDM_EDDY/
+DWI_NIMHspace/
+DWI_selected_MASSIVE/
+qualitative_results/
+raw_vdm_mse_results/
+bhattacharyya_results/
+
+# --- local data and results trees ---
+train_data/
+external_data/
+shared_h5/
+results/
+raw_data/
+outputs/
+
+# --- TOPUP / EDDY / FSL outputs ---
+*_movpar.txt
+*_fieldcoef*
+*.topup_log
+*.eddy_*
+*_EDDY_log.txt
+
+# --- dataset split files and participant information ---
+*_split.json
+subject_lists.json
+participants.tsv
+participants.json
+phenotype/
+*.tsv
+
+# --- tabular results (subject-level metrics) ---
+*.csv
+*.xlsx
+*.xls
+
+# --- generated statistical report ---
+evaluation/STATISTICAL_ANALYSIS_REPORT.md
+
+# --- documents / manuscripts / papers ---
+*.pdf
+*.docx
+*.doc
+*.odt
+*.pptx
+
+# --- images (manual screenshots, generated figures) ---
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.svg
+*.eps
+
+# --- archives ---
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.7z
+*.rar
+
+# --- container images ---
+*.sif
+*.simg
+
+# --- third-party code (link to upstream instead) ---
+Synb0-DISCO/
+Synb0-DisCo/
+FastSurfer/
+
+# --- dataset management metadata ---
+.datalad/
+.gitattributes.datalad
+.git-annex/
+
+# --- credentials / environment ---
+.env
+.env.*
+*.key
+*.pem
+license.txt
+freesurfer_license/
+secrets*
+credentials*
+*.env
+environment.local.yml
+pip_freeze*.txt
+conda_list*.txt
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+.conda/
+.cache/
+
+# --- editors / OS ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.bak
+*.tmp
+tmp/
+.~lock.*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Apply Jacobian intensity modulation to the warped CS-DSI b0 images."""
+
+import nibabel as nib
+import torch
+import os
+
+jacobian_base_path = "/path/to/your/project_root/external_data/CS-DSI/TOPUP/TOPUP_VDM_B0/jacobian"
+warped_b0_path = '/path/to/your/project_root/external_data/CS-DSI/TOPUP/TOPUP_VDM_B0/applyingVDM'
+output_base_path = '/path/to/your/project_root/external_data/CS-DSI/TOPUP/TOPUP_VDM_B0/TOPUP_intensity_correction'
+os.makedirs(output_base_path, exist_ok=True)
+
+subject_files = [f for f in os.listdir(jacobian_base_path) if f.endswith('_Jacobianfield.nii.gz')]
+subject_ids = [os.path.splitext(f)[0].split('_Jacobianfield')[0] for f in subject_files]
+
+for subject_id in subject_ids:
+    jacobian_field_path = os.path.join(jacobian_base_path, f'{subject_id}_Jacobianfield.nii.gz')
+
+    print(f"Processing subject: {subject_id}")
+
+    try:
+        jacobian_field_nii = nib.load(jacobian_field_path)
+        jacobian_field = jacobian_field_nii.get_fdata()
+
+        b0_img = nib.load(os.path.join(warped_b0_path, f'{subject_id}_AP_corrected.nii.gz'))
+        b0_data = b0_img.get_fdata()
+
+        jacobian_field_tensor = torch.tensor(jacobian_field, dtype=torch.float32)
+        b0_tensor = torch.tensor(b0_data, dtype=torch.float32)
+
+        corrected_image_tensor = jacobian_field_tensor * b0_tensor
+
+        corrected_image = corrected_image_tensor.numpy()
+
+        corrected_image_nii = nib.Nifti1Image(corrected_image, affine=b0_img.affine)
+
+        corrected_image_path = os.path.join(output_base_path, f'Intensity_geometric_{subject_id}_AP_corrected.nii.gz')
+
+        nib.save(corrected_image_nii, corrected_image_path)
+        print(f"Saved corrected image for subject: {subject_id}")
+
+    except Exception as e:
+        print(f"Error processing subject {subject_id}: {e}")

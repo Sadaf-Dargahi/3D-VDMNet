@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+# Hearing Loss preprocessing: extract b0, resample to the NIMH b0 grid,
+# rigidly register T1 to b0, and apply the dilated T1 mask.
+# TOPUP reference fields are prepared separately. Source AP/PA labels are
+# reversed relative to the effective distortion direction; the TOPUP workflow
+# applies the corresponding ordering. The AP input below is already on the
+# NIMH grid.
+
+
+# 1'') Copy the b0 images from the TOPUP preparation folder
+
+
+b0_hearingloss_TU=/path/to/your/project_root/train_data/hearingloss/TOPUP/TOPUP_FM/fslroi/AP_NIMHspace 
+b0_hearingloss_output=/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/b0_hearingloss_NIMHspace
+
+mkdir -p "$b0_hearingloss_output"
+
+for b0_hearingloss in "$b0_hearingloss_TU"/*_AP_NIMHspace.nii.gz; do
+    if [ -e "$b0_hearingloss" ]; then
+        cp "$b0_hearingloss" "$b0_hearingloss_output/"
+        echo "Copied: $(basename "$b0_hearingloss")"
+    else
+        echo "File not found: $b0_hearingloss"
+    fi
+done
+
+
+# 2) Create a T1 brain mask with FastSurfer (seg_only)
+
+
+input_dir=/path/to/your/raw_data/ds005026
+output_base_dir=/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_mask
+freesurfer_license="/path/to/your/freesurfer/license.txt"
+fastsurfer_container="/path/to/your/fastsurfer-gpu.sif"
+
+echo "Start processing"
+
+if [ ! -d "$input_dir" ]; then
+    echo "Error: Input directory not found at $input_dir. Exiting."
+    exit 1
+fi
+
+if [ ! -f "$freesurfer_license" ]; then
+    echo "Error: FreeSurfer license file not found at $freesurfer_license. Exiting."
+    exit 1
+fi
+
+while IFS= read -r -d $'\0' subject_root; do
+    subject=$(basename "$subject_root")
+    echo "Processing subject: $subject"
+
+    t1_file=$(find "$subject_root/ses-01/anat" -type f -name "*_ses-01_T1w.nii.gz" 2>/dev/null | head -n 1)
+
+    if [ -z "$t1_file" ]; then
+        echo "No T1 image found for $subject. Skipping..."
+        continue
+    fi
+
+    echo "T1 file found: $t1_file"
+
+    t1_file=$(readlink -f "$t1_file")
+    t1_dir=$(dirname "$t1_file")
+
+    output_dir="$output_base_dir/$subject"
+    mkdir -p "$output_dir"
+
+    start_time=$(date +%s.%N)
+
+    apptainer exec --nv --userns \
+        --bind "$t1_dir":/input_t1 \
+        --bind "$output_dir":/output \
+        --bind "$freesurfer_license":/license.txt \
+        "$fastsurfer_container" \
+        bash /fastsurfer/run_fastsurfer.sh \
+            --sid "${subject}_T1_brain_mask" \
+            --sd /output \
+            --t1 "/input_t1/$(basename "$t1_file")" \
+            --fs_license /license.txt \
+            --parallel --3T \
+            --seg_only
+
+    end_time=$(date +%s.%N)
+    processing_time=$(echo "$end_time - $start_time" | bc)
+    echo "Processing time for $subject: $processing_time seconds"
+
+done < <(find "$input_dir" -maxdepth 1 -mindepth 1 -type d -print0)
+
+echo "Stage completed."
+
+
+# Convert the FastSurfer brain mask from MGZ to NIfTI (native T1 space)
+
+export FREESURFER_HOME=/usr/local/freesurfer
+source $FREESURFER_HOME/SetUpFreeSurfer.sh
+output_base_dir=/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_mask
+
+echo "---Start conversion of mgz to nii.gz---"
+
+for mgz_file in "$output_base_dir"/*/*/mri/mask.mgz; do
+    subject=$(basename "$(dirname "$(dirname "$mgz_file")")")
+    nii_file="${mgz_file%.mgz}.nii.gz"
+    mri_convert "$mgz_file" "$nii_file"
+    echo "Converted $mgz_file to $nii_file"
+done
+
+echo "---End conversion of mgz to nii.gz---"
+
+
+# Convert the FastSurfer T1 (orig_nu) from MGZ to NIfTI (native T1 space)
+
+export FREESURFER_HOME=/usr/local/freesurfer
+source $FREESURFER_HOME/SetUpFreeSurfer.sh
+output_base_dir=/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_mask
+
+echo "---Start conversion of mgz to nii.gz---"
+
+for mgz_file in "$output_base_dir"/*/*/mri/orig_nu.mgz; do
+    subject=$(basename "$(dirname "$(dirname "$mgz_file")")")
+    nii_file="${mgz_file%.mgz}.nii.gz"
+    mri_convert "$mgz_file" "$nii_file"
+    echo "Converted $mgz_file to $nii_file"
+done
+
+echo "---End conversion of mgz to nii.gz---"
+
+
+# 3) Dilate the T1 brain mask in native T1 space (18 fslmaths -dilM passes).
+
+
+T1org_mask="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_mask"
+T1org_dilated_mask="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_dilated_mask"
+
+mkdir -p "$T1org_dilated_mask"
+echo "Starting mask dilation" 
+
+for subject_dir in "$T1org_mask"/*/*_T1_brain_mask/mri; do
+    echo "Processing subject_dir: $subject_dir"
+
+    if [ ! -d "$subject_dir" ]; then
+        echo "  Not a directory, skip"
+        continue
+    fi
+
+    mask_file="$subject_dir/mask.nii.gz"
+    if [ ! -f "$mask_file" ]; then
+        echo "  No mask.nii.gz in $subject_dir, skip"
+        continue
+    fi
+
+    subj_folder=$(basename "$(dirname "$subject_dir")")
+    out_dir="$T1org_dilated_mask/$subj_folder"
+    mkdir -p "$out_dir"
+
+    dilated_mask_file="$out_dir/${subj_folder}_mask_dil18.nii.gz"
+
+    echo "  mask : $mask_file"
+    echo "  out  : $dilated_mask_file"
+
+    fslmaths "$mask_file" -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -dilM -bin "$dilated_mask_file"
+
+    echo "Done for $subj_folder"
+    echo
+done
+
+echo "Stage completed."
+
+
+# 4) Rigid registration of the T1 to the distorted b0 with FLIRT (b0 as reference)
+
+
+b0_hearingloss_NIMHspace="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/b0_hearingloss_NIMHspace" 
+T1_fastsurfer="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_mask"
+output_dir="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/rigid_T1fastsurfer_b0NS"
+
+mkdir -p "$output_dir"
+
+for subj_dir in "$T1_fastsurfer"/*; do
+    subj=$(basename "$subj_dir")
+
+    echo "Processing $subj"
+
+    t1_file=$(find "$subj_dir"/*_T1_brain_mask/mri -maxdepth 1 -type f -name "orig_nu.nii.gz" | head -n 1)
+
+    if [ -z "$t1_file" ]; then
+        echo " No T1 image found for $subj : skip"
+        continue
+    fi
+
+    echo "Found T1: $t1_file"
+
+    b0_file="$b0_hearingloss_NIMHspace/${subj}_AP_NIMHspace.nii.gz" 
+
+    if [ ! -f "$b0_file" ]; then
+        echo " b0 file not found for $subj: $b0_file : skip"
+        continue
+    fi
+
+    echo "Using b0 reference: $b0_file"
+
+    out_img="$output_dir/${subj}_rigid_T1fastsurfer_b0NS.nii.gz" 
+    out_mat="$output_dir/${subj}_rigid_T1fastsurfer_b0NS.mat" 
+
+    echo " Output registered T1: $out_img"
+    echo " Output transform mat: $out_mat"
+
+    flirt \
+      -in "$t1_file" \
+      -ref "$b0_file" \
+      -out "$out_img" \
+      -omat "$out_mat" \
+      -dof 6
+
+    echo " Finished registration for $subj"
+    echo
+done
+
+echo "Stage completed."
+
+
+# 5) Transform the dilated T1 mask to b0 space with the FLIRT matrix (output: d_t1mask_b0space_t1fs)
+
+mat_fastsurfer_folder="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/rigid_T1fastsurfer_b0NS" 
+T1org_dilated_mask="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_dilated_mask"
+b0_hearingloss_NIMHspace="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/b0_hearingloss_NIMHspace" 
+d_t1mask_b0space_t1fs="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/d_t1mask_b0space_t1fs"
+
+mkdir -p "$d_t1mask_b0space_t1fs"
+
+for subj_dir in "$T1org_dilated_mask"/*_T1_brain_mask; do
+    [ -d "$subj_dir" ] || continue
+
+    subj_folder=$(basename "$subj_dir")          
+    subj=${subj_folder%%_T1_brain_mask}    
+
+    echo "Subject: $subj"
+
+    mask_file="$subj_dir/${subj_folder}_mask_dil18.nii.gz"
+    if [ ! -f "$mask_file" ]; then
+        echo " Dilated mask not found: $mask_file  : skip"
+        continue
+    fi
+    echo "  Dilated T1 mask: $mask_file"
+
+    b0_file="$b0_hearingloss_NIMHspace/${subj}_AP_NIMHspace.nii.gz" 
+    if [ ! -f "$b0_file" ]; then
+        echo " b0 file not found: $b0_file  : skip"
+        continue
+    fi
+    echo "  b0 reference:    $b0_file"
+
+    mat_file="$mat_fastsurfer_folder/${subj}_rigid_T1fastsurfer_b0NS.mat" 
+    if [ ! -f "$mat_file" ]; then
+        echo "  Matrix not found: $mat_file  : skip"
+        continue
+    fi
+    echo "  mat file:       $mat_file"
+
+    out_mask="$d_t1mask_b0space_t1fs/AP_${subj}_d_t1mask_b0space_t1fs.nii.gz"
+    echo "  Output mask:     $out_mask"
+
+    flirt \
+      -in "$mask_file" \
+      -ref "$b0_file" \
+      -init "$mat_file" \
+      -applyxfm \
+      -interp nearestneighbour \
+      -out "$out_mask"
+
+    echo " Finished $subj"
+    
+done
+
+echo "Stage completed."
+
+
+# 6) Apply the dilated T1 mask in b0 space to the FastSurfer T1 (orig-nu.nifti) and the b0
+# Apply the mask to the T1 in b0 space and to the b0 (outputs: T1_masked, b0_masked)
+
+
+b0_hearingloss_NIMHspace="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/b0_hearingloss_NIMHspace" 
+T1_in_b0_dir="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/rigid_T1fastsurfer_b0NS"
+mask_dir="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/d_t1mask_b0space_t1fs"
+
+out_T1_masked="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1_masked"
+out_b0_masked="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/b0_masked"
+
+mkdir -p "$out_T1_masked" "$out_b0_masked"
+
+echo "Start applying b0-space mask to T1-in-b0 and b0_hearingloss_NIMHspace"
+
+for b0_file in "$b0_hearingloss_NIMHspace"/*_AP_NIMHspace.nii.gz; do
+    b0_base=$(basename "$b0_file")
+    subj=${b0_base%%_AP_NIMHspace.nii.gz}   # *
+
+    echo "Processing $subj"
+
+    T1_file="$T1_in_b0_dir/${subj}_rigid_T1fastsurfer_b0NS.nii.gz"
+    if [ ! -f "$T1_file" ]; then
+        echo " Missing T1-in-b0: $T1_file : skip"
+        continue
+    fi
+
+    mask_file="$mask_dir/AP_${subj}_d_t1mask_b0space_t1fs.nii.gz"
+    if [ ! -f "$mask_file" ]; then
+        echo " Missing mask: $mask_file : skip"
+        continue
+    fi
+
+    outT1="$out_T1_masked/AP_${subj}_T1_masked.nii.gz"
+    outB0="$out_b0_masked/AP_${subj}_b0_masked.nii.gz"
+
+    fslmaths "$T1_file" -mas "$mask_file" "$outT1"
+    fslmaths "$b0_file" -mas "$mask_file" "$outB0"
+
+    echo " T1 masked: $outT1"
+    echo " b0 masked: $outB0"
+    echo
+done
+
+echo "Stage completed."
+
+
+# 7) Non-dilated T1 mask in b0 space, used for MI and b0 MSE evaluation (the dilated mask from step 5 is used for the VDM)
+# Transform the non-dilated T1 mask (step 2) to b0 space with the FLIRT matrix from step 4 (output: t1mask_b0space_t1fs)
+
+mat_fastsurfer_folder="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/rigid_T1fastsurfer_b0NS" 
+T1org_mask="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/T1org_mask"
+b0_hearingloss_NIMHspace="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/b0_hearingloss_NIMHspace" 
+t1mask_b0space_t1fs="/path/to/your/project_root/train_data/hearingloss/data_preprocessing_AP/t1mask_b0space_t1fs"
+
+mkdir -p "$t1mask_b0space_t1fs"
+
+for subj_dir in "$T1org_mask"/*/*_T1_brain_mask; do
+    [ -d "$subj_dir" ] || continue
+
+    subj_folder=$(basename "$subj_dir")          
+    subj=${subj_folder%%_T1_brain_mask}    
+
+    echo "Subject: $subj"
+
+    mask_file="$subj_dir/mri/mask.nii.gz"
+    if [ ! -f "$mask_file" ]; then
+        echo "  mask not found: $mask_file  : skip"
+        continue
+    fi
+    echo "   T1 mask: $mask_file"
+
+    b0_file="$b0_hearingloss_NIMHspace/${subj}_AP_NIMHspace.nii.gz" 
+    if [ ! -f "$b0_file" ]; then
+        echo " b0 file not found: $b0_file  : skip"
+        continue
+    fi
+    echo "  b0 reference:    $b0_file"
+
+    mat_file="$mat_fastsurfer_folder/${subj}_rigid_T1fastsurfer_b0NS.mat" 
+    if [ ! -f "$mat_file" ]; then
+        echo "  Matrix not found: $mat_file  : skip"
+        continue
+    fi
+    echo "  mat file:       $mat_file"
+
+    out_mask="$t1mask_b0space_t1fs/AP_${subj}_t1mask_b0space_t1fs.nii.gz"
+    echo "  Output mask:     $out_mask"
+
+    flirt \
+      -in "$mask_file" \
+      -ref "$b0_file" \
+      -init "$mat_file" \
+      -applyxfm \
+      -interp nearestneighbour \
+      -out "$out_mask"
+
+    echo " Finished $subj"
+    
+done
+
+echo "Stage completed."
